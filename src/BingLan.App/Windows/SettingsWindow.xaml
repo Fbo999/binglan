@@ -2102,6 +2102,19 @@
                                                       Checked="FocusQuietHours_Changed"
                                                       Unchecked="FocusQuietHours_Changed"/>
                                         </local:SettingsRow>
+                                        <local:SettingsRow x:Name="FocusReminderHelpRow"
+                                                           Header="提醒怎么用"
+                                                           Description="几条容易踩空的规则，照着用就不会觉得它没反应。"
+                                                           Style="{StaticResource StackedSettingsRowStyle}"
+                                                           local:SettingsSearch.Keywords="计时 提醒 规则 说明 手动开始 未打卡 提前打卡 暂停 撤销 关闭">
+                                            <StackPanel Margin="0,2,0,0">
+                                                <TextBlock Text="• 每天第一次要手动点「开始」，之后按间隔自己走；静默时段结束也不会自己复活。" FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="{DynamicResource IceMutedInkBrush}"/>
+                                                <TextBlock Text="• 到点没打卡：下一轮补一条「未打卡」，时间记在本该响的那一刻。" Margin="0,4,0,0" FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="{DynamicResource IceMutedInkBrush}"/>
+                                                <TextBlock Text="• 没到点就打卡：记一条「提前打卡」，同时占用当天的一次提醒次数。" Margin="0,4,0,0" FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="{DynamicResource IceMutedInkBrush}"/>
+                                                <TextBlock Text="• 连按三次「暂停」会问是否关闭今天的提醒；关掉后点「开始」才重新计时。" Margin="0,4,0,0" FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="{DynamicResource IceMutedInkBrush}"/>
+                                                <TextBlock Text="• 连按三次「撤销」会问是否让这条提醒从头开始。" Margin="0,4,0,0" FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="{DynamicResource IceMutedInkBrush}"/>
+                                            </StackPanel>
+                                        </local:SettingsRow>
                                         <local:SettingsRow x:Name="FocusAlertColorRow"
                                                            Header="闪光颜色"
                                                            Description="时间到时卡片边缘发光的颜色，点一下色块就换。"

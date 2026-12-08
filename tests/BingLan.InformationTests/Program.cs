@@ -30,6 +30,16 @@ internal static class Program
         Run("循环提醒撤销打卡记下撤销时间", FocusReminderTests.UndoCheckInIsRecordedWithItsOwnTime, failures);
         Run("循环提醒次数用完后仍等待打卡", FocusReminderTests.ExhaustedFiringStillWaitsForCheckIn, failures);
         Run("循环提醒静默后需手动开始", FocusReminderTests.ReminderWaitsForManualStartAfterQuietHours, failures);
+        Run("提前打卡占一次提醒", FocusReminderTests.EarlyCheckInSpendsOneFiring, failures);
+        Run("提前打卡可用完当天次数", FocusReminderTests.EarlyCheckInCanUseUpTheDay, failures);
+        Run("撤销归还提前打卡的次数", FocusReminderTests.UndoGivesTheSpentFiringBack, failures);
+        Run("连续三次撤销提示重新开始", FocusReminderTests.ThirdUndoAsksForARestart, failures);
+        Run("重新开始清零当天计数", FocusReminderTests.RestartFromScratchClearsTheDay, failures);
+        Run("跨日时暂停的提醒保持暂停", FocusReminderTests.DayRolloverKeepsAPausedReminderPaused, failures);
+        Run("连按三次暂停提示关闭", FocusReminderTests.ThirdPauseAsksWhetherToClose, failures);
+        Run("打卡打断暂停连击", FocusReminderTests.CheckInBreaksTheRunOfPausePresses, failures);
+        Run("关闭提醒停在待开始", FocusReminderTests.ClosingParksTheReminderUntilStarted, failures);
+        Run("重复点暂停不重复记账", FocusReminderTests.RepeatedPauseClickIsIgnored, failures);
 
         Run("天气成功解析（离线桩）", WeatherOfflineTests.SuccessParse, failures);
         Run("天气超时（离线桩）", WeatherOfflineTests.TimeoutFailure, failures);

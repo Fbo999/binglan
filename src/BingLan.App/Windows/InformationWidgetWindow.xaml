@@ -649,7 +649,7 @@
                                 Background="Transparent"
                                 BorderThickness="1"
                                 FontSize="{StaticResource CardFont.Caption}"
-                                AutomationProperties.Name="循环或跳过"
+                                AutomationProperties.Name="跳过或暂停"
                                 Foreground="{Binding WidgetTextBrush, RelativeSource={RelativeSource AncestorType={x:Type local:WidgetWindowBase}}}"
                                 Click="FocusTertiary_Click"/>
                         <Button x:Name="FocusRepeatButton"

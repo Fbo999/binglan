@@ -101,8 +101,84 @@ internal static class FocusReminderTests
             "未打卡记在昨晚应有的提醒时刻");
         AssertEqual(0, reminder.FiredToday, "新的一天提醒次数清零");
         Assert(reminder.PendingAt is null, "新的一天不再挂着昨天的待打卡");
-        Assert(reminder.AwaitingStart, "新的一天要手动点才开始");
-        Assert(reminder.NextAt is null, "新的一天不自动开始计时");
+        Assert(reminder.AwaitingStart, "新的一天第一次要手动点开始");
+        Assert(reminder.NextAt is null, "没有点开始就不自动计时");
+    }
+
+    /// <summary>跨日时暂停着的提醒保持暂停，不因为换天自己跑起来。</summary>
+    public static void DayRolloverKeepsAPausedReminderPaused()
+    {
+        var (state, reminder) = Fresh();
+        var t0 = At(20, 0);
+        reminder.NextAt = t0;
+        FocusAssistantRules.FireReminder(state, reminder, t0);
+        FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(1), paused: true);
+
+        FocusAssistantRules.EnsureDay(state, At(9, 0).AddDays(1));
+
+        Assert(reminder.Paused, "暂停态跨日仍是暂停");
+        Assert(!reminder.AwaitingStart, "暂停的提醒不落到待开始");
+        Assert(reminder.NextAt is null, "暂停的提醒跨日不排期");
+    }
+
+    /// <summary>连按三次暂停：第三次要提示是否关掉这次提醒。</summary>
+    public static void ThirdPauseAsksWhetherToClose()
+    {
+        var (state, reminder) = Fresh();
+        var t0 = At(10, 0);
+        reminder.NextAt = t0;
+
+        Assert(!FocusAssistantRules.ToggleReminder(state, reminder, t0, paused: true), "第一次暂停只是暂停");
+        Assert(!FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(1), paused: true), "第二次也不问");
+        Assert(FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(2), paused: true),
+            "第三次连按要问是否关闭");
+
+        // 中间恢复过一次，连击清零，要从头数。
+        FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(3), paused: false);
+        AssertEqual(0, reminder.PauseStreak, "恢复后连击清零");
+        Assert(!FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(4), paused: true),
+            "重新数第一下不问");
+    }
+
+    /// <summary>
+    /// 打卡会打断暂停连击：暂停两次、打一次卡、再按一次暂停，不该被当成第三次连按。
+    /// 这条锁住的是"连按"的字面语义，防止以后允许暂停态打卡时冒出误弹窗。
+    /// </summary>
+    public static void CheckInBreaksTheRunOfPausePresses()
+    {
+        var (state, reminder) = Fresh();
+        var t0 = At(10, 0);
+        reminder.NextAt = t0;
+
+        Assert(!FocusAssistantRules.ToggleReminder(state, reminder, t0, paused: true), "第一次暂停");
+        Assert(!FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(1), paused: true), "第二次暂停");
+        AssertEqual(2, reminder.PauseStreak, "两次暂停累加到二");
+
+        FocusAssistantRules.CheckIn(state, reminder, t0.AddMinutes(2));
+        AssertEqual(0, reminder.PauseStreak, "打卡把暂停连击清零");
+
+        Assert(!FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(3), paused: true),
+            "清零后再按一次不算第三次，不该问");
+    }
+
+    /// <summary>选择关闭：停在待开始，今天不再响，点开始才重新计时。</summary>
+    public static void ClosingParksTheReminderUntilStarted()
+    {
+        var (state, reminder) = Fresh();
+        var t0 = At(10, 0);
+        reminder.NextAt = t0;
+        FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(1), paused: true);
+
+        FocusAssistantRules.CloseForToday(state, reminder, t0.AddMinutes(2));
+
+        Assert(!reminder.Paused, "关闭不是暂停");
+        Assert(reminder.AwaitingStart, "关闭后停在待开始");
+        Assert(reminder.NextAt is null, "关闭后没有倒计时");
+        AssertEqual(0, reminder.PauseStreak, "关闭后连击清零");
+
+        FocusAssistantRules.StartReminder(state, reminder, t0.AddMinutes(3));
+        AssertEqual(t0.AddMinutes(3).AddMinutes(reminder.IntervalMinutes), reminder.NextAt,
+            "点开始后按间隔重新计时");
     }
 
     /// <summary>没到点就打卡：同样记一条“提前打卡”，并把整段时间重新循环。</summary>
@@ -228,5 +304,112 @@ internal static class FocusReminderTests
         FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(6), paused: false);
         AssertEqual(1, MissedRows(state), "恢复不会重复记账");
         AssertEqual(0, reminder.FiredToday, "恢复到新的一轮");
+    }
+
+    /// <summary>提前打卡也要把这一轮从当天的提醒次数里扣掉，卡片上的「提醒」跟着走。</summary>
+    public static void EarlyCheckInSpendsOneFiring()
+    {
+        var (state, reminder) = Fresh();
+        reminder.RepeatTimes = 8;
+        var t0 = At(10, 0);
+        reminder.NextAt = t0.AddMinutes(30);
+
+        FocusAssistantRules.CheckIn(state, reminder, t0);
+
+        AssertEqual(1, reminder.FiredToday, "提前打卡占掉当天的第一次提醒");
+        AssertEqual(1, reminder.TodayCount, "打卡数照常加一");
+        AssertEqual(t0.AddMinutes(30), reminder.NextAt, "周期从打卡时刻重新走满");
+    }
+
+    /// <summary>提前打卡把当天次数用完：不进下一轮，停在完成。</summary>
+    public static void EarlyCheckInCanUseUpTheDay()
+    {
+        var (state, reminder) = Fresh();
+        reminder.RepeatTimes = 1;
+        var t0 = At(10, 0);
+        reminder.NextAt = t0.AddMinutes(30);
+
+        FocusAssistantRules.CheckIn(state, reminder, t0);
+
+        AssertEqual(1, reminder.FiredToday, "唯一的一次被提前打卡用掉");
+        Assert(FocusAssistantRules.IsReminderExhausted(reminder), "当天次数用尽");
+        Assert(reminder.NextAt is null, "用尽后不再排下一次");
+    }
+
+    /// <summary>撤销把提前打卡占掉的次数还回来，不会悄悄吃掉一次提醒。</summary>
+    public static void UndoGivesTheSpentFiringBack()
+    {
+        var (state, reminder) = Fresh();
+        reminder.RepeatTimes = 8;
+        var t0 = At(10, 0);
+        reminder.NextAt = t0.AddMinutes(30);
+
+        FocusAssistantRules.CheckIn(state, reminder, t0);
+        FocusAssistantRules.UndoCheckIn(state, reminder, t0.AddMinutes(1));
+
+        AssertEqual(0, reminder.FiredToday, "撤销后提醒次数回到零");
+        AssertEqual(0, reminder.TodayCount, "打卡数也回到零");
+    }
+
+    /// <summary>连续撤销三次：第三次要提示是否重新开始，选重新开始就从头跑。</summary>
+    public static void ThirdUndoAsksForARestart()
+    {
+        var (state, reminder) = Fresh();
+        reminder.RepeatTimes = 8;
+        reminder.IntervalMinutes = 30;
+        var t0 = At(10, 0);
+        reminder.NextAt = t0.AddMinutes(30);
+
+        Assert(!FocusAssistantRules.UndoCheckIn(state, reminder, t0), "没有打卡可撤时不提示");
+
+        for (var index = 0; index < 2; index++)
+        {
+            FocusAssistantRules.CheckIn(state, reminder, t0.AddMinutes(index * 10));
+            Assert(!FocusAssistantRules.UndoCheckIn(state, reminder, t0.AddMinutes(index * 10 + 1)),
+                "前两次撤销只是撤销");
+        }
+
+        FocusAssistantRules.CheckIn(state, reminder, t0.AddMinutes(30));
+        Assert(FocusAssistantRules.UndoCheckIn(state, reminder, t0.AddMinutes(31)),
+            "第三次连续撤销要提示重新开始");
+    }
+
+    /// <summary>重复点暂停：状态没变就什么都不做，不会把待打卡记两遍。</summary>
+    public static void RepeatedPauseClickIsIgnored()
+    {
+        var (state, reminder) = Fresh();
+        var t0 = At(10, 0);
+        reminder.NextAt = t0;
+        FocusAssistantRules.FireReminder(state, reminder, t0);
+
+        FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(1), paused: true);
+        AssertEqual(1, MissedRows(state), "第一次暂停把没回应的提醒记成未打卡");
+
+        FocusAssistantRules.ToggleReminder(state, reminder, t0.AddMinutes(2), paused: true);
+
+        AssertEqual(1, MissedRows(state), "再点一次暂停不再记一条");
+        AssertEqual(1, reminder.FiredToday, "提醒次数不动");
+        Assert(reminder.Paused, "仍然停着");
+    }
+
+    /// <summary>选择重新开始：清零当天计数，从现在走满一个周期。</summary>
+    public static void RestartFromScratchClearsTheDay()
+    {
+        var (state, reminder) = Fresh();
+        reminder.IntervalMinutes = 30;
+        reminder.FiredToday = 5;
+        reminder.TodayCount = 4;
+        reminder.UndoStreak = 2;
+        var t0 = At(10, 0);
+        reminder.NextAt = t0.AddMinutes(30);
+
+        FocusAssistantRules.RestartFromScratch(state, reminder, t0);
+
+        AssertEqual(0, reminder.FiredToday, "提醒次数清零");
+        AssertEqual(0, reminder.TodayCount, "打卡数清零");
+        AssertEqual(0, reminder.UndoStreak, "撤销连击清零");
+        Assert(!reminder.Paused, "重新开始不是暂停");
+        Assert(!reminder.AwaitingStart, "重新开始立刻计时");
+        AssertEqual(t0.AddMinutes(30), reminder.NextAt, "从现在走满一个周期");
     }
 }

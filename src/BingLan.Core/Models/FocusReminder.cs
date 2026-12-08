@@ -40,5 +40,17 @@ public sealed class FocusReminder
 
     public int TodayCount { get; set; }
 
+    /// <summary>
+    /// How many times in a row the last check-ins were taken back. A check-in, a firing or a fresh
+    /// start clears it; the card asks whether to restart the whole reminder once it reaches three.
+    /// </summary>
+    public int UndoStreak { get; set; }
+
+    /// <summary>
+    /// How many times in a row the pause button was pressed without resuming in between. Pressing it
+    /// three times is read as "stop this reminder for now", and the card asks before shutting it down.
+    /// </summary>
+    public int PauseStreak { get; set; }
+
     public string DayKey { get; set; } = string.Empty;
 }

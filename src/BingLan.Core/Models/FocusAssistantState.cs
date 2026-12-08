@@ -49,7 +49,6 @@ public sealed class FocusAssistantState
     public DateTimeOffset? CountdownEndsAt { get; set; }
     public int CountdownRemainingSeconds { get; set; } = 25 * 60;
     public bool CountdownRunning { get; set; }
-    public bool CountdownLoop { get; set; }
     public string CountdownTaskName { get; set; } = string.Empty;
 
     // ---- Pomodoro ----

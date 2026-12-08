@@ -33,6 +33,15 @@ public static class FocusAssistantRules
     /// <summary>The usage-log wording for taking a check-in back, stamped with the undo's own time.</summary>
     public const string UndoCheckInPhase = "撤销打卡";
 
+    /// <summary>
+    /// How many check-ins taken back in a row before the card asks whether the reminder should
+    /// simply start over: three clicks of 撤销 is no longer a correction, it is "this one is wrong".
+    /// </summary>
+    public const int UndoStreakBeforeRestartPrompt = 3;
+
+    /// <summary>How many pause presses in a row before the card asks whether to close the reminder.</summary>
+    public const int PauseStreakBeforeClosePrompt = 3;
+
     /// <summary>The quiet window's bounds, fixed and shown in the settings description.</summary>
     public const int QuietStartHour = 22;
 
@@ -71,6 +80,18 @@ public static class FocusAssistantRules
 
         // One "today" bucket: reset the counters and the reminder schedule when the day rolled over.
         EnsureDay(state, now);
+    }
+
+    /// <summary>
+    /// The once-a-second step: roll the day over and lay down a schedule for a reminder that has
+    /// none. Deliberately separate from <see cref="Normalize"/> — the repair pass allocates a set and
+    /// re-parses date strings, which is fine once on load and pure garbage 86,400 times a day.
+    /// </summary>
+    public static void Tick(FocusAssistantState state, DateTimeOffset now)
+    {
+        state.Reminders ??= [];
+        EnsureDay(state, now);
+        EnsureSchedules(state, now);
     }
 
     /// <summary>
@@ -122,6 +143,8 @@ public static class FocusAssistantRules
             reminder.RepeatTimes = Math.Clamp(reminder.RepeatTimes, 0, MaxRepeatTimes);
             reminder.FiredToday = Math.Clamp(reminder.FiredToday, 0, 999);
             reminder.TodayCount = Math.Clamp(reminder.TodayCount, 0, 999);
+            reminder.UndoStreak = Math.Clamp(reminder.UndoStreak, 0, 99);
+            reminder.PauseStreak = Math.Clamp(reminder.PauseStreak, 0, 99);
             // A pending stamp from the future can only come from a clock that was wound back; it
             // would otherwise be booked as a miss at a time that has not happened yet.
             if (reminder.PendingAt > now.AddMinutes(5))
@@ -221,18 +244,13 @@ public static class FocusAssistantRules
             SettlePendingReminder(state, reminder);
             reminder.DayKey = key;
             reminder.TodayCount = 0;
-            // A new day starts the loop over: yesterday's count does not silence today. It also
-            // starts idle — a fresh day waits for the card's "开始" instead of counting by itself.
+            // A new day starts the loop over, but idle: the first firing of the day waits for the
+            // card's "开始", so a reminder never starts counting behind the user's back overnight.
             reminder.FiredToday = 0;
+            reminder.UndoStreak = 0;
+            reminder.PauseStreak = 0;
             reminder.NextAt = null;
-            if (reminder.Paused)
-            {
-                reminder.AwaitingStart = false;
-            }
-            else
-            {
-                reminder.AwaitingStart = true;
-            }
+            reminder.AwaitingStart = !reminder.Paused;
         }
     }
 
@@ -270,7 +288,7 @@ public static class FocusAssistantRules
         state.CountdownRemainingSeconds = Math.Max(0, state.CountdownSeconds);
     }
 
-    /// <summary>Called when the countdown reached zero: loops or parks at the end.</summary>
+    /// <summary>Called when the countdown reached zero: it stops there and waits to be reset.</summary>
     public static void CompleteCountdown(FocusAssistantState state, DateTimeOffset now)
     {
         FocusUsageRules.Log(
@@ -281,13 +299,6 @@ public static class FocusAssistantRules
             Math.Max(0.1d, Math.Round(Math.Max(1, state.CountdownSeconds) / 60d, 1)),
             now);
 
-        if (state.CountdownLoop && state.CountdownSeconds > 0)
-        {
-            state.CountdownEndsAt = now.AddSeconds(state.CountdownSeconds);
-            state.CountdownRemainingSeconds = state.CountdownSeconds;
-            state.CountdownRunning = true;
-            return;
-        }
         state.CountdownRunning = false;
         state.CountdownEndsAt = null;
         state.CountdownRemainingSeconds = 0;
@@ -400,13 +411,6 @@ public static class FocusAssistantRules
         state.PhaseRunning = false;
     }
 
-    /// <summary>Runs the countdown again from its full length, immediately.</summary>
-    public static void RepeatCountdown(FocusAssistantState state, DateTimeOffset now)
-    {
-        state.CountdownRemainingSeconds = Math.Max(1, state.CountdownSeconds);
-        StartCountdown(state, now);
-    }
-
     /// <summary>
     /// One more focus round with the same task, whatever phase the cycle was sitting in: the
     /// "再来一次" button behind a finished pomodoro.
@@ -454,6 +458,8 @@ public static class FocusAssistantRules
     public static void StartReminder(FocusAssistantState state, FocusReminder reminder, DateTimeOffset now)
     {
         reminder.Paused = false;
+        reminder.UndoStreak = 0;
+        reminder.PauseStreak = 0;
         ScheduleNext(state, reminder, now);
     }
 
@@ -503,6 +509,8 @@ public static class FocusAssistantRules
         // (app closed, machine asleep) still logs the time it should have gone off.
         var firedAt = reminder.NextAt is { } due ? due : now;
         reminder.FiredToday = Math.Min(999, reminder.FiredToday + 1);
+        reminder.UndoStreak = 0;
+        reminder.PauseStreak = 0;
         reminder.PendingAt = firedAt;
         if (reminder.Paused || IsReminderExhausted(reminder))
         {
@@ -526,7 +534,18 @@ public static class FocusAssistantRules
         var early = reminder.PendingAt is null && reminder.NextAt is { } due && now < due;
         // The user answered this cycle, so it must not be booked as a miss later.
         reminder.PendingAt = null;
+        // Answering the loop also ends a run of pause presses: "three presses in a row" has to stay
+        // literally true even if a check-in ever becomes reachable while the loop is paused.
+        reminder.PauseStreak = 0;
         reminder.TodayCount = Math.Min(999, reminder.TodayCount + 1);
+        // An early check-in takes the cycle it answered out of the day's loop: the quota is spent
+        // first, instead of the reminder still promising all of today's firings afterwards.
+        if (early)
+        {
+            reminder.FiredToday = Math.Min(999, reminder.FiredToday + 1);
+        }
+        // The undo streak is deliberately left alone here: 打卡/撤销 clicked over and over is one
+        // stream of corrections, and the third undo is what asks whether to start over.
         if (reminder.Paused || IsReminderExhausted(reminder))
         {
             reminder.NextAt = null;
@@ -547,13 +566,24 @@ public static class FocusAssistantRules
     /// <summary>
     /// Undoes the last check-in: the counter goes back, the cycle is laid down again, and the undo
     /// itself is booked with the moment it happened — so the log shows the check-in, the undo and
-    /// when each of them took place.
+    /// when each of them took place. Returns true when the user has now taken back three check-ins
+    /// in a row, which is the card's cue to offer a clean restart.
     /// </summary>
-    public static void UndoCheckIn(FocusAssistantState state, FocusReminder reminder, DateTimeOffset now)
+    public static bool UndoCheckIn(FocusAssistantState state, FocusReminder reminder, DateTimeOffset now)
     {
         // Nothing to undo: the button would only write an empty "undo" row.
-        if (reminder.TodayCount <= 0) return;
+        if (reminder.TodayCount <= 0) return false;
         reminder.TodayCount--;
+        // Taking a check-in back is still an interaction with the loop, so it breaks a run of pause
+        // presses the same way a check-in does.
+        reminder.PauseStreak = 0;
+        // The check-in it takes back had spent a cycle of the day's loop, so that one comes back
+        // too; otherwise undoing after an early check-in would quietly eat a firing.
+        if (reminder.FiredToday > 0)
+        {
+            reminder.FiredToday--;
+        }
+        reminder.UndoStreak = Math.Min(99, reminder.UndoStreak + 1);
         if (reminder.Paused || IsReminderExhausted(reminder))
         {
             reminder.NextAt = null;
@@ -569,15 +599,52 @@ public static class FocusAssistantRules
             UndoCheckInPhase,
             reminder.IntervalMinutes,
             now);
+        return reminder.UndoStreak >= UndoStreakBeforeRestartPrompt;
+    }
+
+    /// <summary>
+    /// Puts a reminder back to the start of the day from this moment: counters cleared, nothing
+    /// pending, a full cycle ahead. The usage log keeps its rows — that is history, not a counter.
+    /// </summary>
+    public static void RestartFromScratch(FocusAssistantState state, FocusReminder reminder, DateTimeOffset now)
+    {
+        reminder.PendingAt = null;
+        reminder.FiredToday = 0;
+        reminder.TodayCount = 0;
+        reminder.UndoStreak = 0;
+        reminder.PauseStreak = 0;
+        reminder.Paused = false;
+        reminder.AwaitingStart = false;
+        ScheduleNext(state, reminder, now);
     }
 
     /// <summary>
     /// Pauses or resumes a reminder. Resuming starts the day's loop over, so a reminder whose count
     /// ran out can be brought back without waiting for midnight.
+    /// Returns true when the pause button has now been pressed three times in a row: the card then
+    /// asks whether this reminder should be shut down for the rest of the day.
     /// </summary>
-    public static void ToggleReminder(FocusAssistantState state, FocusReminder reminder, DateTimeOffset now, bool paused)
+    public static bool ToggleReminder(FocusAssistantState state, FocusReminder reminder, DateTimeOffset now, bool paused)
     {
+        if (paused)
+        {
+            reminder.PauseStreak = Math.Min(99, reminder.PauseStreak + 1);
+        }
+        else
+        {
+            // Resuming means the user is still using the loop, so the run of pause presses is over.
+            reminder.PauseStreak = 0;
+        }
+
+        if (reminder.Paused == paused)
+        {
+            // Repeating the state it is already in must not settle or reschedule anything — but the
+            // press still counts, which is exactly how "pressed three times" is detected.
+            return paused && reminder.PauseStreak >= PauseStreakBeforeClosePrompt;
+        }
+
         reminder.Paused = paused;
+        reminder.UndoStreak = 0;
         // Pausing abandons the cycle that is waiting for an answer, so it is booked as a miss.
         if (paused)
         {
@@ -596,6 +663,21 @@ public static class FocusAssistantRules
         {
             ScheduleNext(state, reminder, now);
         }
+        return paused && reminder.PauseStreak >= PauseStreakBeforeClosePrompt;
+    }
+
+    /// <summary>
+    /// Shuts the reminder down for the rest of today, the answer to the card's three-pause prompt:
+    /// nothing counts down and nothing fires until the user starts it by hand, which is the same
+    /// parked state a fresh day uses.
+    /// </summary>
+    public static void CloseForToday(FocusAssistantState state, FocusReminder reminder, DateTimeOffset now)
+    {
+        SettlePendingReminder(state, reminder);
+        reminder.Paused = false;
+        reminder.AwaitingStart = true;
+        reminder.NextAt = null;
+        reminder.PauseStreak = 0;
     }
 
     /// <summary>
@@ -606,6 +688,7 @@ public static class FocusAssistantRules
     {
         SettlePendingReminder(state, reminder);
         reminder.FiredToday = 0;
+        reminder.UndoStreak = 0;
         reminder.Paused = false;
         ScheduleNext(state, reminder, now);
     }
